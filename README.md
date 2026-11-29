@@ -66,9 +66,10 @@ Run `check_tplink --help` for help.
 Usage: check_tplink [OPTIONS] --hostname <HOSTNAME>
 
 Options:
-  -H, --hostname <HOSTNAME>              TP Link switch hostname [env: HOSTNAME=]
-  -l, --logname <LOGNAME>                Username [env: LOGNAME=] [default: admin]
-  -a, --authentication <AUTHENTICATION>  Authentication password [env: AUTHENTICATION=]
+  -H, --hostname <HOSTNAME>              TP Link switch hostname [env: TPLINK_HOSTNAME=]
+  -l, --logname <LOGNAME>                Username [env: TPLINK_LOGNAME=] [default: admin]
+  -a, --authentication <AUTHENTICATION>  Password. If not provided, will read from the file specified in --password-file. [env: TPLINK_AUTHENTICATION=]
+  -p, --password-file <PASSWORD_FILE>    File to read password from if --authentication is not provided. [env: TPLINK_PASSWORD_FILE=] [default: .tplink]
   -h, --help                             Print help
   -V, --version                          Print version
 ```
@@ -77,7 +78,7 @@ Simple usage: `check_tplink -H <hostname> -l admin -a <password>`
 
 Usage with password as environment variable:
 ```bash
-export AUTHENTICATION=<password>
+export TPLINK_AUTHENTICATION=<password>
 check_tplink -H <hostname> -l admin
 ```
 
