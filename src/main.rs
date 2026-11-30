@@ -157,7 +157,17 @@ fn check_logon_response(response: &str) -> Result<(), Error> {
 
 async fn get_statistics(hostname: &str, username: &str, password: &str) -> Result<String, Error> {
     // Newer firmware versions keep the session in a cookie
-    let client = reqwest::Client::builder().cookie_store(true).build()?;
+    // Newer firmware versions only serve pages to requests with a Referer
+    // pointing at the switch itself; otherwise the login page is returned.
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        reqwest::header::REFERER,
+        reqwest::header::HeaderValue::from_str(&format!("http://{}/", hostname))?,
+    );
+    let client = reqwest::Client::builder()
+        .cookie_store(true)
+        .default_headers(headers)
+        .build()?;
 
     // I'd rather try and get the data in the beginning than login each time
     // The assumption here is that this script is run on a cron basis
@@ -187,7 +197,7 @@ async fn get_statistics(hostname: &str, username: &str, password: &str) -> Resul
 
     if !response.contains("max_port_num") {
         return Err(anyhow!(
-            "Login reported success, but the statistics page does not contain port data              (wrong password, unsupported firmware or session not kept?). Response starts with: {}",
+            "Login reported success, but the statistics page does not contain port data (wrong password, unsupported firmware or session not kept?). Response starts with: {}",
             response_excerpt(&response)
         ));
     }
