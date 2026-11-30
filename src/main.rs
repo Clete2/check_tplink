@@ -168,9 +168,13 @@ async fn get_statistics(hostname: &str, username: &str, password: &str) -> Resul
         reqwest::header::REFERER,
         reqwest::header::HeaderValue::from_str(&format!("http://{}/", hostname))?,
     );
+    // The switch's embedded web server expects title-case header names
+    // ("Cookie:" instead of "cookie:") and a User-Agent, like a browser sends.
     let client = reqwest::Client::builder()
         .cookie_store(true)
         .default_headers(headers)
+        .http1_title_case_headers()
+        .user_agent(concat!("check_tplink/", env!("CARGO_PKG_VERSION")))
         .build()?;
 
     // I'd rather try and get the data in the beginning than login each time
@@ -190,6 +194,15 @@ async fn get_statistics(hostname: &str, username: &str, password: &str) -> Resul
         return Ok(response);
     }
 
+    // Newer firmware (e.g. 1.0.0 Build 20230218) tracks the session with the
+    // H_P_SSID cookie: fetch the start page first so the login is sent with it.
+    client
+        .get(format!("http://{}/", hostname))
+        .send()
+        .await?
+        .text()
+        .await?;
+
     login(&client, hostname, username, password).await?;
 
     let response = client
@@ -201,7 +214,7 @@ async fn get_statistics(hostname: &str, username: &str, password: &str) -> Resul
 
     if !response.contains("max_port_num") {
         return Err(anyhow!(
-            "Login reported success, but the statistics page does not contain port data (wrong password, unsupported firmware or session not kept?). Response starts with: {}",
+            "Login reported no error, but the statistics page does not contain port data (wrong password, unsupported firmware or session not kept?). Response starts with: {}",
             response_excerpt(&response)
         ));
     }
