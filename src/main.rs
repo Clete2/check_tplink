@@ -113,6 +113,7 @@ async fn login(
     let mut params = HashMap::new();
     params.insert("username", username);
     params.insert("password", password);
+    params.insert("cpassword", "");
     params.insert("logon", "Login");
 
     let response = client
@@ -127,7 +128,9 @@ async fn login(
 }
 
 /// The switch answers the login with a page containing
-/// `var logonInfo = new Array(<errType>, ...)`. errType 0 means success.
+/// `var logonInfo = new Array(<errType>, ...)`. errType 0 only means "no error";
+/// the plain login page carries it too, so success is verified afterwards by
+/// fetching the statistics page.
 fn check_logon_response(response: &str) -> Result<(), Error> {
     let Some(pos) = response.find("logonInfo") else {
         return Err(anyhow!(
@@ -148,8 +151,9 @@ fn check_logon_response(response: &str) -> Result<(), Error> {
         Some(3) | Some(4) => Err(anyhow!(
             "Could not login: maximum number of logged in users reached."
         )),
-        Some(5) => Err(anyhow!(
-            "Could not login: too many attempts, the switch blocks logins for a while."
+        Some(5) => Err(anyhow!("Could not login: the session timed out.")),
+        Some(6) => Err(anyhow!(
+            "Could not login: the switch requires a password change. Log in once via the web interface and set a new password."
         )),
         Some(code) => Err(anyhow!("Could not login: switch returned error code {}.", code)),
     }
