@@ -81,7 +81,7 @@ async fn process() -> Result<String, Error> {
 
     for stat in status.into_iter() {
         let port_name = format!(" Port{}", stat.port_number);
-        let link_speed_bytes = (stat.link_status.as_int() as usize / 8) * 1000 * 1000; // Megabits to bytes
+        let link_speed_bytes = stat.link_status.as_int() as usize * 1000 * 1000 / 8; // Megabits to bytes
 
         response.push_str(&format!("{}Enabled={}", &port_name, stat.enabled as u8));
         response.push_str(&format!("{}LinkSpeed={}B", &port_name, link_speed_bytes));
