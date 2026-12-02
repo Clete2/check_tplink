@@ -3,7 +3,7 @@ extern crate lazy_static;
 use std::collections::HashMap;
 
 use anyhow::{anyhow, Error};
-use check_tplink::tplink_stats::TPLinkStats;
+use check_tplink::tplink_stats::{response_excerpt, TPLinkStats};
 use clap::Parser;
 use reqwest::Client;
 
@@ -12,30 +12,33 @@ use reqwest::Client;
 #[command(author, version, about, long_about = None)]
 struct Args {
     /// TP Link switch hostname
-    #[arg(short = 'H', long, env)]
+    #[arg(short = 'H', long, env = "TPLINK_HOSTNAME")]
     hostname: String,
 
     /// Username
-    #[arg(short, long, env, default_value = "admin")]
+    #[arg(short, long, env = "TPLINK_LOGNAME", default_value = "admin")]
     logname: String,
 
     /// Authentication password
-    #[arg(short, long, env, help = "Password. If not provided, will read from the file specified in --password-file.")]
+    #[arg(short, long, env = "TPLINK_AUTHENTICATION", help = "Password. If not provided, will read from the file specified in --password-file.")]
     authentication: Option<String>,
 
     /// Password file path
-    #[arg(short, long, env, default_value = ".tplink", help = "File to read password from if --authentication is not provided.")]
+    #[arg(short, long, env = "TPLINK_PASSWORD_FILE", default_value = ".tplink", help = "File to read password from if --authentication is not provided.")]
     password_file: Option<String>,
 }
 
 #[tokio::main]
-async fn main() -> Result<(), Error> {
+async fn main() {
     match process().await {
         Ok(result) => {
             println!("{}", result);
-            Ok(())
         }
-        Err(error) => Err(error),
+        Err(error) => {
+            // Nagios plugin guidelines: one line of output, exit code 3 = UNKNOWN
+            println!("UNKNOWN: {:#}", error);
+            std::process::exit(3);
+        }
     }
 }
 
@@ -78,7 +81,7 @@ async fn process() -> Result<String, Error> {
 
     for stat in status.into_iter() {
         let port_name = format!(" Port{}", stat.port_number);
-        let link_speed_bytes = (stat.link_status.as_int() as usize / 8) * 1000 * 1000; // Megabits to bytes
+        let link_speed_bytes = stat.link_status.as_int() as usize * 1000 * 1000 / 8; // Megabits to bytes
 
         response.push_str(&format!("{}Enabled={}", &port_name, stat.enabled as u8));
         response.push_str(&format!("{}LinkSpeed={}B", &port_name, link_speed_bytes));
@@ -110,6 +113,7 @@ async fn login(
     let mut params = HashMap::new();
     params.insert("username", username);
     params.insert("password", password);
+    params.insert("cpassword", "");
     params.insert("logon", "Login");
 
     let response = client
@@ -120,14 +124,58 @@ async fn login(
 
     let response = response.text().await?;
 
-    match response.contains("logonInfo") {
-        true => Ok(()),
-        false => Err(Error::msg("Could not login. Check the configuration.")),
+    check_logon_response(&response)
+}
+
+/// The switch answers the login with a page containing
+/// `var logonInfo = new Array(<errType>, ...)`. errType 0 only means "no error";
+/// the plain login page carries it too, so success is verified afterwards by
+/// fetching the statistics page.
+fn check_logon_response(response: &str) -> Result<(), Error> {
+    let Some(pos) = response.find("logonInfo") else {
+        return Err(anyhow!(
+            "Could not login: unexpected response from switch: {}",
+            response_excerpt(response)
+        ));
+    };
+
+    let err_type: Option<u32> = response[pos..]
+        .split_once('(')
+        .and_then(|(_, rest)| rest.split(|c: char| c == ',' || c == ')').next())
+        .and_then(|v| v.trim().parse().ok());
+
+    match err_type {
+        None | Some(0) => Ok(()),
+        Some(1) => Err(anyhow!("Could not login: user name or password is wrong.")),
+        Some(2) => Err(anyhow!("Could not login: user is not allowed to login.")),
+        Some(3) | Some(4) => Err(anyhow!(
+            "Could not login: maximum number of logged in users reached."
+        )),
+        Some(5) => Err(anyhow!("Could not login: the session timed out.")),
+        Some(6) => Err(anyhow!(
+            "Could not login: the switch requires a password change. Log in once via the web interface and set a new password."
+        )),
+        Some(code) => Err(anyhow!("Could not login: switch returned error code {}.", code)),
     }
 }
 
 async fn get_statistics(hostname: &str, username: &str, password: &str) -> Result<String, Error> {
-    let client = reqwest::Client::new();
+    // Newer firmware versions keep the session in a cookie
+    // Newer firmware versions only serve pages to requests with a Referer
+    // pointing at the switch itself; otherwise the login page is returned.
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        reqwest::header::REFERER,
+        reqwest::header::HeaderValue::from_str(&format!("http://{}/", hostname))?,
+    );
+    // The switch's embedded web server expects title-case header names
+    // ("Cookie:" instead of "cookie:") and a User-Agent, like a browser sends.
+    let client = reqwest::Client::builder()
+        .cookie_store(true)
+        .default_headers(headers)
+        .http1_title_case_headers()
+        .user_agent(concat!("check_tplink/", env!("CARGO_PKG_VERSION")))
+        .build()?;
 
     // I'd rather try and get the data in the beginning than login each time
     // The assumption here is that this script is run on a cron basis
@@ -146,13 +194,53 @@ async fn get_statistics(hostname: &str, username: &str, password: &str) -> Resul
         return Ok(response);
     }
 
+    // Newer firmware (e.g. 1.0.0 Build 20230218) tracks the session with the
+    // H_P_SSID cookie: fetch the start page first so the login is sent with it.
+    client
+        .get(format!("http://{}/", hostname))
+        .send()
+        .await?
+        .text()
+        .await?;
+
     login(&client, hostname, username, password).await?;
 
-    // TODO: This is duplicate of first line of this function
-    Ok(client
+    let response = client
         .get(format!("http://{}/PortStatisticsRpm.htm", hostname))
         .send()
         .await?
         .text()
-        .await?)
+        .await?;
+
+    if !response.contains("max_port_num") {
+        return Err(anyhow!(
+            "Login reported no error, but the statistics page does not contain port data (wrong password, unsupported firmware or session not kept?). Response starts with: {}",
+            response_excerpt(&response)
+        ));
+    }
+
+    Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_logon_response;
+
+    #[test]
+    fn logon_success() {
+        assert!(check_logon_response("var logonInfo = new Array(
+0,
+0,0);").is_ok());
+    }
+
+    #[test]
+    fn logon_wrong_password() {
+        let err = check_logon_response("var logonInfo = new Array(1,0,0);").unwrap_err();
+        assert!(err.to_string().contains("password"));
+    }
+
+    #[test]
+    fn logon_unexpected_page() {
+        assert!(check_logon_response("<html></html>").is_err());
+    }
 }

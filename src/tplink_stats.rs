@@ -32,105 +32,102 @@ pub enum LinkStatus {
 
 lazy_static! {
     static ref NUM_PORTS: Regex =
-        Regex::new(r"max_port_num\s=\s(\d+)").expect("Port number regex did not compile.");
+        Regex::new(r"max_port_num\s*[=:]\s*(\d+)").expect("Port number regex did not compile.");
     static ref STATE: Regex =
-        Regex::new(r"state:\[(.*?)\],").expect("State regex did not compile.");
+        Regex::new(r"state\s*:\s*\[(.*?)\]").expect("State regex did not compile.");
     static ref LINK_STATUS: Regex =
-        Regex::new(r"link_status:\[(.*?)\],").expect("Link status regex did not compile.");
+        Regex::new(r"link_status\s*:\s*\[(.*?)\]").expect("Link status regex did not compile.");
     static ref PACKETS: Regex =
-        Regex::new(r"pkts:\[(.*?)\]").expect("Packet count regex did not compile.");
+        Regex::new(r"pkts\s*:\s*\[(.*?)\]").expect("Packet count regex did not compile.");
+}
+
+/// Returns the first capture group of `re` in `body`, or a descriptive error
+/// that includes the beginning of the response to ease debugging.
+fn capture<'a>(re: &Regex, body: &'a str, what: &str) -> Result<&'a str, Error> {
+    re.captures(body)
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str())
+        .ok_or_else(|| {
+            anyhow!(
+                "Could not find {} in switch response. Response starts with: {}",
+                what,
+                response_excerpt(body)
+            )
+        })
+}
+
+/// A short, single-line excerpt of an HTTP response body for error messages.
+pub fn response_excerpt(body: &str) -> String {
+    let flat: String = body
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if flat.is_empty() {
+        return "<empty response>".to_string();
+    }
+    let mut excerpt: String = flat.chars().take(300).collect();
+    if flat.chars().count() > 300 {
+        excerpt.push_str("...");
+    }
+    excerpt
 }
 
 impl TryInto<TPLinkStats> for String {
     type Error = Error;
 
     fn try_into(self) -> Result<TPLinkStats, Self::Error> {
-        let num_ports: usize = NUM_PORTS
-            .captures(&self)
-            .expect("No port numbers found.")
-            .get(1)
-            .expect("Did not properly capture port number.")
-            .as_str()
+        let num_ports: usize = capture(&NUM_PORTS, &self, "port count (max_port_num)")?
             .parse()?;
 
-        let states: Vec<bool> = STATE
-            .captures(&self)
-            .expect("No link states found.")
-            .get(1)
-            .expect("Did not properly capture link state.")
-            .as_str()
+        let states: Vec<bool> = capture(&STATE, &self, "port states (state:[...])")?
             .split(',')
-            .filter_map(|s| match s {
+            .filter_map(|s| match s.trim() {
                 "1" => Some(true),
                 "0" => Some(false),
                 _ => None,
             })
             .collect();
 
-        let link_statuses: Vec<u8> = LINK_STATUS
-            .captures(&self)
-            .expect("No link statuses found.")
-            .get(1)
-            .expect("Did not properly capture link statuses.")
-            .as_str()
+        let link_statuses: Vec<u8> = capture(&LINK_STATUS, &self, "link statuses (link_status:[...])")?
             .split(',')
-            .filter_map(|s| s.parse().ok())
+            .filter_map(|s| s.trim().parse().ok())
             .collect();
 
-        if link_statuses.len() < num_ports {
+        if states.len() < num_ports || link_statuses.len() < num_ports {
             return Err(anyhow!(
-                "States size {} too small, expected at least {}. Issue with capturing.",
+                "Got {} states and {} link statuses, expected at least {} each. Issue with capturing.",
                 states.len(),
+                link_statuses.len(),
                 num_ports
             ));
         }
 
-        let packet_counts: Vec<u128> = PACKETS
-            .captures(&self)
-            .expect("No packet lists found.")
-            .get(1)
-            .expect("Did not properly capture packet lists.")
-            .as_str()
+        let packet_counts: Vec<u128> = capture(&PACKETS, &self, "packet counters (pkts:[...])")?
             .split(',')
-            .filter_map(|s| s.parse().ok())
+            .filter_map(|s| s.trim().parse().ok())
             .collect();
         if packet_counts.len() < num_ports * 4 {
             return Err(anyhow!(format!(
-                "Expected >= {} packet counts based on receiving {} states, but got {}.",
-                states.len() * 4,
-                states.len(),
+                "Expected >= {} packet counts for {} ports, but got {}.",
+                num_ports * 4,
+                num_ports,
                 packet_counts.len()
             )));
         }
 
         let mut port_statistics = vec![];
         for index in 0..num_ports {
-            let port_number: u8 = index.try_into().expect("Could not set index.");
-            let port_number = port_number + 1;
+            let port_number: u8 = (index + 1)
+                .try_into()
+                .map_err(|_| anyhow!("Port number {} out of range.", index + 1))?;
             port_statistics.push(PortStatistic {
                 port_number,
-                enabled: *states.get(index).expect("Could not get state"),
-                link_status: link_statuses
-                    .get(index)
-                    .expect("Could not get link status")
-                    .to_owned()
-                    .into(),
-                tx_good_packets: packet_counts
-                    .get(index * 4)
-                    .expect("Could not get packet count")
-                    .to_owned(),
-                tx_bad_packets: packet_counts
-                    .get(index * 4 + 1)
-                    .expect("Could not get packet count")
-                    .to_owned(),
-                rx_good_packets: packet_counts
-                    .get(index * 4 + 2)
-                    .expect("Could not get packet count")
-                    .to_owned(),
-                rx_bad_packets: packet_counts
-                    .get(index * 4 + 3)
-                    .expect("Could not get packet count")
-                    .to_owned(),
+                enabled: states[index],
+                link_status: link_statuses[index].into(),
+                tx_good_packets: packet_counts[index * 4],
+                tx_bad_packets: packet_counts[index * 4 + 1],
+                rx_good_packets: packet_counts[index * 4 + 2],
+                rx_bad_packets: packet_counts[index * 4 + 3],
             })
         }
 
@@ -185,5 +182,37 @@ impl From<u8> for LinkStatus {
             6 => LinkStatus::OneThousandFull,
             _ => LinkStatus::Empty,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = r#"<script>
+var max_port_num = 2;
+var all_info = {
+state:[1,0,0,0],
+link_status:[6,0,0,0],
+pkts:[10,1,20,2,30,3,40,4,0,0]
+};
+</script>"#;
+
+    #[test]
+    fn parses_sample() {
+        let stats: TPLinkStats = SAMPLE.to_string().try_into().unwrap();
+        assert_eq!(stats.port_statistics.len(), 2);
+        assert!(stats.port_statistics[0].enabled);
+        assert_eq!(stats.port_statistics[0].link_status, LinkStatus::OneThousandFull);
+        assert_eq!(stats.port_statistics[1].tx_good_packets, 30);
+        assert_eq!(stats.port_statistics[1].rx_bad_packets, 4);
+    }
+
+    #[test]
+    fn missing_port_number_is_error_not_panic() {
+        let res: Result<TPLinkStats, _> = "<html>login page</html>".to_string().try_into();
+        let err = res.unwrap_err().to_string();
+        assert!(err.contains("max_port_num"), "{}", err);
+        assert!(err.contains("login page"), "{}", err);
     }
 }
