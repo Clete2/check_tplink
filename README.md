@@ -56,6 +56,13 @@ Note: `c` unit is a continuous counter for bytes as described in the [Nagios plu
 # Installation
 Download the proper binary from the releases page and place into the folder with the rest of your Nagios plugins. For LibreNMS users, see [this documentation](https://docs.librenms.org/Extensions/Services/).
 
+| Binary | Use on |
+|--|--|
+| `check_tplink-x86_64-unknown-linux-gnu` | x86_64 glibc Linux (Debian, Ubuntu, RHEL, ...) |
+| `check_tplink-aarch64-unknown-linux-gnu` | ARM64 glibc Linux (Raspberry Pi OS 64-bit, ...) |
+| `check_tplink-x86_64-unknown-linux-musl` | x86_64 Alpine, including the official LibreNMS Docker image; static, runs on any x86_64 Linux |
+| `check_tplink-aarch64-unknown-linux-musl` | ARM64 Alpine; static, runs on any ARM64 Linux |
+
 In LibreNMS, add your TP Link switch as an ICMP-only device (disable SNMP). You can do this through the add device page; there should be a toggle to disable SNMP.
 
 # Usage
